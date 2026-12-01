@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iap2loc 定位</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 -apple-system, system-ui, sans-serif;
+         background: #11141a; color: #e6e9ef; padding: 16px; max-width: 560px; margin: 0 auto; }
+  h1 { font-size: 19px; margin: 4px 0 12px; }
+  .card { background: #1a1f29; border: 1px solid #2a3240; border-radius: 12px; padding: 14px; margin-bottom: 14px; }
+  .status { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #e5484d; flex: none; }
+  .dot.on { background: #46a758; }
+  .muted { color: #9ba3b2; font-size: 13px; }
+  label { display: block; font-size: 13px; color: #9ba3b2; margin: 8px 0 3px; }
+  input { width: 100%; padding: 9px 10px; font-size: 15px; border-radius: 8px;
+          border: 1px solid #2a3240; background: #0e1116; color: #e6e9ef; }
+  .row { display: flex; gap: 8px; }
+  .row > div { flex: 1; }
+  button { font-size: 14px; padding: 9px 14px; border-radius: 8px; border: 0; cursor: pointer;
+           background: #3b5bdb; color: #fff; }
+  button.sec { background: #2a3240; }
+  button.sm { padding: 6px 10px; font-size: 13px; }
+  button.danger { background: #3a2226; color: #ff9ba0; }
+  .seg { display: inline-flex; border: 1px solid #2a3240; border-radius: 8px; overflow: hidden; margin-top: 4px; }
+  .seg button { background: #0e1116; color: #9ba3b2; border-radius: 0; padding: 7px 12px; }
+  .seg button.on { background: #3b5bdb; color: #fff; }
+  .hint { font-size: 12px; color: #6ee7a0; min-height: 15px; margin-top: 4px; }
+  .btns { display: flex; gap: 8px; margin-top: 12px; }
+  .fav { display: flex; align-items: center; gap: 8px; padding: 9px 0; border-top: 1px solid #222934; }
+  .fav:first-child { border-top: 0; }
+  .fav .name { font-weight: 600; }
+  .fav .co { font-size: 12px; color: #9ba3b2; }
+  .fav .grow { flex: 1; min-width: 0; }
+  .empty { color: #9ba3b2; font-size: 13px; padding: 6px 0; }
+  .msg { font-size: 13px; min-height: 18px; margin-top: 8px; }
+  .msg.err { color: #ff9ba0; } .msg.ok { color: #6ee7a0; }
+</style>
+</head>
+<body>
+<h1>iap2loc 虚拟定位</h1>
+
+<div class="card">
+  <div class="status"><span id="dot" class="dot"></span><span id="st">连接中…</span></div>
+  <div class="muted" id="cur" style="margin-top:6px"></div>
+</div>
+
+<div class="card">
+  <div class="muted" id="peer">设备：自动</div>
+  <div class="btns">
+    <button class="sec" id="scanbtn" onclick="scan()">扫描附近设备</button>
+    <button class="sec" onclick="setPeer('')">恢复自动</button>
+  </div>
+  <div id="devs"></div>
+  <label>或手动填写 iPhone 蓝牙 MAC</label>
+  <div class="row">
+    <div><input id="mac" placeholder="AA:BB:CC:DD:EE:FF"></div>
+    <div style="flex:0 0 auto"><button onclick="connectMac()">连接</button></div>
+  </div>
+  <div id="dmsg" class="msg"></div>
+</div>
+
+<div class="card">
+  <label>坐标系</label>
+  <div class="seg">
+    <button id="sysGcj" class="on" onclick="setSys('gcj')">高德 GCJ-02</button>
+    <button id="sysWgs" onclick="setSys('wgs')">GPS WGS-84</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <div><label>纬度</label><input id="lat" inputmode="decimal" placeholder="31.2304"></div>
+    <div><label>经度</label><input id="lon" inputmode="decimal" placeholder="121.4737"></div>
+  </div>
+  <div id="hint" class="hint"></div>
+  <label>海拔 (米)</label><input id="alt" inputmode="decimal" placeholder="0">
+  <div class="btns">
+    <button onclick="apply()">应用定位</button>
+    <button class="sec" onclick="saveFav()">保存到收藏</button>
+  </div>
+  <div class="row" style="margin-top:8px"><div><input id="name" placeholder="收藏名称，如 公司"></div></div>
+  <div id="msg" class="msg"></div>
+</div>
+
+<div class="card">
+  <div class="muted">收藏（点「切换」即发送该坐标）</div>
+  <div id="favs"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+// GCJ-02 (高德/腾讯) → WGS-84 (GPS). Iterative inverse of the standard offset transform,
+// accurate to sub-millimetre. Borrowed from the common "eviltransform" algorithm.
+const GCJ_A = 6378245.0, GCJ_EE = 0.00669342162296594323;
+function tLat(x, y) {
+  let r = -100 + 2*x + 3*y + 0.2*y*y + 0.1*x*y + 0.2*Math.sqrt(Math.abs(x));
+  r += (20*Math.sin(6*x*Math.PI) + 20*Math.sin(2*x*Math.PI)) * 2/3;
+  r += (20*Math.sin(y*Math.PI) + 40*Math.sin(y/3*Math.PI)) * 2/3;
+  r += (160*Math.sin(y/12*Math.PI) + 320*Math.sin(y*Math.PI/30)) * 2/3;
+  return r;
+}
+function tLng(x, y) {
+  let r = 300 + x + 2*y + 0.1*x*x + 0.1*x*y + 0.1*Math.sqrt(Math.abs(x));
+  r += (20*Math.sin(6*x*Math.PI) + 20*Math.sin(2*x*Math.PI)) * 2/3;
+  r += (20*Math.sin(x*Math.PI) + 40*Math.sin(x/3*Math.PI)) * 2/3;
+  r += (150*Math.sin(x/12*Math.PI) + 300*Math.sin(x/30*Math.PI)) * 2/3;
+  return r;
+}
+function gcjDelta(lat, lng) {
+  let dLat = tLat(lng - 105, lat - 35), dLng = tLng(lng - 105, lat - 35);
+  const rad = lat * Math.PI / 180;
+  let m = Math.sin(rad); m = 1 - GCJ_EE * m * m; const sm = Math.sqrt(m);
+  dLat = (dLat * 180) / ((GCJ_A * (1 - GCJ_EE)) / (m * sm) * Math.PI);
+  dLng = (dLng * 180) / (GCJ_A / sm * Math.cos(rad) * Math.PI);
+  return [dLat, dLng];
+}
+function outOfChina(lat, lng) { return lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271; }
+function gcj2wgs(lat, lng) {
+  if (outOfChina(lat, lng)) return [lat, lng]; // 国外坐标不转换
+  let wlat = lat, wlng = lng;
+  for (let i = 0; i < 3; i++) { const d = gcjDelta(wlat, wlng); wlat = lat - d[0]; wlng = lng - d[1]; }
+  return [wlat, wlng];
+}
+
+let sys = "gcj";
+function isGcj() { return sys === "gcj"; }
+function setSys(s) { sys = s; $("sysGcj").className = s === "gcj" ? "on" : ""; $("sysWgs").className = s === "wgs" ? "on" : ""; updateHint(); }
+// Returns the entered point converted to WGS-84 (what the device needs), or null if incomplete.
+function toWgs() {
+  const lat = num("lat"), lon = num("lon"), alt = num("alt") ?? 0;
+  if (lat === null || lon === null) return null;
+  if (isGcj()) { const [wlat, wlon] = gcj2wgs(lat, lon); return { lat: wlat, lon: wlon, alt }; }
+  return { lat, lon, alt };
+}
+function updateHint() {
+  const lat = num("lat"), lon = num("lon"), h = $("hint");
+  if (lat === null || lon === null || !isGcj()) { h.textContent = ""; return; }
+  const [wlat, wlon] = gcj2wgs(lat, lon);
+  h.textContent = outOfChina(lat, lon) ? "（中国境外，不转换）"
+    : "→ WGS-84: " + wlat.toFixed(6) + ", " + wlon.toFixed(6);
+}
+
+function msg(t, ok) { const m = $("msg"); m.textContent = t; m.className = "msg " + (ok ? "ok" : "err"); if (t) setTimeout(() => { if (m.textContent === t) m.textContent = ""; }, 4000); }
+function dmsg(t, ok) { const m = $("dmsg"); m.textContent = t; m.className = "msg " + (ok ? "ok" : "err"); if (t) setTimeout(() => { if (m.textContent === t) m.textContent = ""; }, 4000); }
+function num(id) { const v = parseFloat($(id).value); return isNaN(v) ? null : v; }
+
+async function scan() {
+  await fetch("/api/scan", { method: "POST" });
+  dmsg("正在扫描约 10 秒，请让 iPhone 停留在蓝牙设置页…", true);
+  refresh();
+}
+async function setPeer(mac) {
+  const r = await fetch("/api/peer", { method: "POST", body: JSON.stringify({ mac }) });
+  dmsg(r.ok ? (mac ? "已选择 " + mac + "，正在连接…" : "已恢复自动选择") : "MAC 格式有误", r.ok);
+  refresh();
+}
+function connectMac() {
+  const mac = $("mac").value.trim();
+  if (!/^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/.test(mac)) return dmsg("请输入 AA:BB:CC:DD:EE:FF 格式");
+  setPeer(mac);
+}
+function renderDevices(devs, scanning, curPeer) {
+  const box = $("devs");
+  if (scanning && !devs.length) { box.innerHTML = '<div class="empty">扫描中…</div>'; return; }
+  if (!devs.length) { box.innerHTML = '<div class="empty">还没有扫描到设备，点「扫描附近设备」。</div>'; return; }
+  box.innerHTML = "";
+  devs.forEach(d => {
+    const row = document.createElement("div"); row.className = "fav";
+    const g = document.createElement("div"); g.className = "grow";
+    g.innerHTML = '<div class="name"></div><div class="co"></div>';
+    g.querySelector(".name").textContent = (d.name || "(无名称)") + (d.is_phone ? " 📱" : "");
+    g.querySelector(".co").textContent = d.mac + (d.mac === curPeer ? " · 当前" : "");
+    const use = document.createElement("button"); use.className = "sm"; use.textContent = "选择"; use.onclick = () => setPeer(d.mac);
+    row.append(g, use); box.append(row);
+  });
+}
+
+async function apply() {
+  const w = toWgs();
+  if (!w) return msg("请填写纬度和经度");
+  const r = await fetch("/api/apply", { method: "POST", body: JSON.stringify(w) });
+  msg(r.ok ? "已应用 WGS-84：" + w.lat.toFixed(6) + ", " + w.lon.toFixed(6) : "坐标超出范围", r.ok);
+  refresh();
+}
+async function saveFav() {
+  const w = toWgs(), name = $("name").value.trim();
+  if (!w) return msg("请先填写坐标");
+  if (!name) return msg("请填写收藏名称");
+  const r = await fetch("/api/fav/add", { method: "POST", body: JSON.stringify({ name, ...w }) });
+  if (r.ok) { $("name").value = ""; msg("已保存收藏（WGS-84）", true); } else msg("收藏已满（最多 8 个）或坐标无效");
+  refresh();
+}
+// Favourites and the device's current coordinate are always WGS-84, so apply them as-is.
+async function useFav(f) {
+  const r = await fetch("/api/apply", { method: "POST", body: JSON.stringify({ lat: f.lat, lon: f.lon, alt: f.alt }) });
+  msg(r.ok ? "已切换到：" + f.name : "切换失败", r.ok); refresh();
+}
+async function delFav(i) {
+  await fetch("/api/fav/del", { method: "POST", body: JSON.stringify({ index: i }) });
+  refresh();
+}
+function renderFavs(favs) {
+  const box = $("favs");
+  if (!favs.length) { box.innerHTML = '<div class="empty">还没有收藏。填好坐标后点「保存到收藏」。</div>'; return; }
+  box.innerHTML = "";
+  favs.forEach((f, i) => {
+    const row = document.createElement("div"); row.className = "fav";
+    const g = document.createElement("div"); g.className = "grow";
+    g.innerHTML = '<div class="name"></div><div class="co"></div>';
+    g.querySelector(".name").textContent = f.name;
+    g.querySelector(".co").textContent = f.lat + ", " + f.lon + (f.alt ? " · " + f.alt + "m" : "");
+    const use = document.createElement("button"); use.className = "sm"; use.textContent = "切换"; use.onclick = () => useFav(f);
+    const del = document.createElement("button"); del.className = "sm danger"; del.textContent = "删除"; del.onclick = () => delFav(i);
+    row.append(g, use, del); box.append(row);
+  });
+}
+async function refresh() {
+  try {
+    const s = await (await fetch("/api/state")).json();
+    $("dot").className = "dot" + (s.connected ? " on" : "");
+    $("st").textContent = s.connected ? "已连接 iPhone · " + s.phase : "未连接 · " + s.phase;
+    $("cur").textContent = "当前坐标 (WGS-84) " + s.lat + ", " + s.lon + (s.alt ? " · " + s.alt + "m" : "") + " · 已发送 " + s.fixes + " 帧";
+    $("peer").textContent = "设备：" + (s.has_peer ? s.peer : "自动（连第一台 iPhone）");
+    $("scanbtn").textContent = s.scanning ? "扫描中…" : "扫描附近设备";
+    $("scanbtn").disabled = s.scanning;
+    renderDevices(s.devices || [], s.scanning, s.peer);
+    renderFavs(s.favs || []);
+  } catch (e) { $("st").textContent = "连接网页服务失败"; }
+}
+["lat", "lon"].forEach(id => $(id).addEventListener("input", updateHint));
+refresh();
+setInterval(refresh, 2500);
+</script>
+</body>
+</html>

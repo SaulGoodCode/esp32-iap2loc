@@ -1,0 +1,117 @@
+menu "iAP2 accessory"
+
+    config IAP2_DEVICE_NAME
+        string "Bluetooth device name"
+        default "iap2-esp32"
+        help
+            Name the ESP32 shows over Bluetooth.
+
+    config IAP2_PEER_MAC
+        string "iPhone Bluetooth MAC (optional initial value)"
+        default ""
+        help
+            AA:BB:CC:DD:EE:FF of the iPhone, used as the initial chosen peer until the web console
+            picks one (the web choice is saved to NVS and wins thereafter). Leave empty to
+            auto-connect to a bonded device, else the first phone found by inquiry.
+
+    config IAP2_PEER_NAME
+        string "Inquiry name filter (optional)"
+        default ""
+        help
+            During inquiry, only accept phones whose name contains this text (e.g. "iPhone").
+
+    config IAP2_RFCOMM_CHANNEL
+        int "Fixed RFCOMM channel (0 = look up via SDP)"
+        range 0 30
+        default 0
+        help
+            Skip SDP and connect to this channel. Only for debugging when SDP lookup fails.
+
+    menu "Accessory identity (0x1D01)"
+
+        config IAP2_ID_NAME_PREFIX
+            string "Accessory name prefix"
+            default "iAP2 Loc"
+            help
+                Reported name. With serial rotation on, the last 4 serial digits are appended.
+
+        config IAP2_ID_MODEL
+            string "Model identifier"
+            default "Loc1,1"
+
+        config IAP2_ID_MANUFACTURER
+            string "Manufacturer"
+            default "carplay-loc"
+
+        config IAP2_ID_ROTATE_SERIAL
+            bool "New random serial on every boot"
+            default y
+            help
+                Like iap2loc's AccessoryProfile.Rotate(): serial "LC" + 12 random hex digits,
+                so iOS sees a fresh accessory each boot. Off: fixed serial LOC000000001.
+
+    endmenu
+
+    menu "Wi-Fi console"
+
+        config IAP2_WIFI_ENABLE
+            bool "Serve the Wi-Fi web console"
+            default y
+            help
+                Start a Wi-Fi SoftAP and a one-page web console at http://192.168.4.1/ to set the
+                target coordinate and manage saved favourites. Coexists with Classic Bluetooth on
+                the shared radio. Turn off to keep the fixed menuconfig / last-saved coordinate.
+
+        config IAP2_WIFI_SSID
+            string "SoftAP SSID"
+            default "iap2loc"
+            depends on IAP2_WIFI_ENABLE
+
+        config IAP2_WIFI_PASS
+            string "SoftAP password (>= 8 chars, empty = open)"
+            default "iap2loc12345"
+            depends on IAP2_WIFI_ENABLE
+
+        config IAP2_WIFI_CHANNEL
+            int "SoftAP channel"
+            range 1 13
+            default 6
+            depends on IAP2_WIFI_ENABLE
+
+    endmenu
+
+    menu "Location"
+
+        config IAP2_TARGET_LAT
+            string "Initial target latitude (WGS-84 degrees)"
+            default "31.2304"
+            help
+                The initial latitude, used only until the web console saves one. Decimal, -90..90.
+
+        config IAP2_TARGET_LON
+            string "Target longitude (WGS-84 degrees)"
+            default "121.4737"
+            help
+                The longitude the accessory reports. Parsed as a decimal number, -180..180.
+
+        config IAP2_TARGET_ALT
+            int "Target altitude (metres)"
+            default 0
+
+        config IAP2_RATE_MS
+            int "Default report period (ms) when the iPhone requests none"
+            range 10 60000
+            default 1000
+            help
+                The iPhone's 0xFFFA subscription period, when it sends one, overrides this.
+
+    endmenu
+
+    config IAP2_FORGET_BONDS_ON_BOOT
+        bool "Forget all bonded devices at boot"
+        default n
+        help
+            Clears stored pairings every boot. Useful when re-pairing after "Forget This Device"
+            on the iPhone.
+
+endmenu
